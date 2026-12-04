@@ -17,6 +17,7 @@ Read this before you install:
 - It sends messages, and optionally reactions, **as you**, only in the chats that you list.
 - It writes two files under your Hermes home: `beeper/chat-cursors.json` (the last handled message per chat) and, in dry-run mode, `beeper/dry-run.jsonl` (the replies it would have sent). Both are owner-only (mode 600).
 - When a message that wakes the agent has photos, it downloads them from the Desktop API into Hermes' image cache (`cache/images/` under your Hermes home, folder mode 700, files mode 600), so the agent can see them. Turn this off with `download_images: false`.
+- When the agent sends a photo, the plugin uploads it to the Desktop API (`POST /v1/assets/upload`) and sends it **as you**, only in the chats that you list. It sends only image files up to `max_image_mb`, and Hermes checks the path first (see [Photos](#photos)).
 - It never marks chats as read and never sends typing indicators. Replying or reacting on some networks can still mark a chat as read on your side. That is the network's behavior.
 - No telemetry.
 
@@ -89,6 +90,12 @@ When a message wakes the agent and has photos, the plugin downloads each photo w
 - A photo larger than `max_image_mb`, a download that fails, or a file that is not an image falls back to the placeholder `[attachment: image]`, and the log has a warning.
 - File names from the chat are never used for paths. Each photo gets a random name in the cache. Hermes deletes cached files after about 24 hours, so the agent should copy a photo that it needs to keep.
 
+The agent can also send a photo, for example to show an edit and ask whether it is OK. It puts `MEDIA:<path>` in its reply, and Hermes calls `send_image_file`.
+
+- Hermes checks the path first. By default it allows any file outside its denylist (system folders, `~/.ssh`, Hermes secrets). In chats with other people, limit it to the folders the agent works in: set `HERMES_MEDIA_DELIVERY_STRICT=1` and `HERMES_MEDIA_ALLOW_DIRS`.
+- The caption starts with the reply marker. A photo without a caption goes alone, because some networks (LINE) show a caption as a separate message.
+- Some networks echo a sent photo back as a new message, with a new ID and no caption. The plugin recognizes the echo by file name and size, so it never wakes the agent.
+
 Start the gateway with `hermes gateway run`. Run it in dry-run first, read `beeper/dry-run.jsonl`, then set `dry_run: false`.
 
 ## How it stays safe in your own account
@@ -122,7 +129,7 @@ The Desktop API WebSocket is documented as at-most-once, with no replay after a 
 
 ## Limits
 
-- Text and photos in, text out, and replies. Other incoming media (videos, voice notes, files, stickers) shows to the agent as a placeholder such as `[attachment: video]`. The agent cannot send files yet.
+- Text and photos in, text and photos out, and replies. Other incoming media (videos, voice notes, files, stickers) shows to the agent as a placeholder such as `[attachment: video]`. The agent cannot send other files.
 - The Desktop API must run on the same machine as Hermes, or be reachable through `base_url`.
 
 ## Development
