@@ -64,7 +64,7 @@ def test_own_message_with_reply_marker_is_dropped(make_message):
 
 def test_own_reply_echoed_back_as_html_is_dropped(make_message):
     # LINE echoed formatted replies as HTML, so the marker check missed them and the agent answered itself.
-    echoed = make_message(text="<p>🤖 えっと、わたしはスロスだよ〜</p><p>次の段落</p>")
+    echoed = make_message(text="<p>🤖 こんにちは、エージェントだよ</p><p>次の段落</p>")
     assert _gate().evaluate(echoed, _rule(mode="always")) is Drop.MARKER
 
 
