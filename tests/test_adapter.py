@@ -5,7 +5,11 @@ The Desktop API is replaced by an in-memory client and WebSocket; no network, no
 
 import asyncio
 import json
+import logging
+import os
+import stat
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -15,6 +19,7 @@ from beeper_platform.adapter import BeeperAdapter, register
 from beeper_platform.client import BeeperApiError, ChatInfo, MessagePage
 from beeper_platform.events import BeeperMessage
 from gateway.config import PlatformConfig
+from gateway.platforms.event import MessageType
 
 NOTES = ChatInfo(id="!notes:beeper.local", local_id="101", title="Notes", network="Signal", chat_type="single")
 FRIENDS = ChatInfo(id="!friends:beeper.local", local_id="77", title="Friends", network="WhatsApp", chat_type="group")
@@ -41,6 +46,10 @@ class FakeClient:
         self.sent: list[tuple[str, str, str | None]] = []
         self.token_error = token_error
         self.reactions: list[tuple[str, str, str, str]] = []
+        self.assets: dict[str, bytes | Exception] = {}
+        self.downloads: list[tuple[str, int]] = []
+        self.uploads: list[tuple[bytes, str, str]] = []
+        self.on_send_attachment = None
         self._next_id = 9000
 
     async def whoami(self):
@@ -57,9 +66,27 @@ class FakeClient:
         items = sorted(self.pages.get(chat_id, []), key=lambda m: int(m["sortKey"]), reverse=True)
         return MessagePage(messages=tuple(BeeperMessage.from_api(m) for m in items), has_more=False, oldest_cursor=None)
 
+    async def download_asset(self, url, *, max_bytes):
+        self.downloads.append((url, max_bytes))
+        asset = self.assets.get(url, BeeperApiError("GET /v1/assets/serve -> 500", status=500))
+        if isinstance(asset, Exception):
+            raise asset
+        return asset
+
     async def send_text(self, chat_id, text, *, reply_to=None):
         self._next_id += 1
         self.sent.append((chat_id, text, reply_to))
+        return str(self._next_id)
+
+    async def upload_asset(self, data, *, file_name, mime_type):
+        self.uploads.append((data, file_name, mime_type))
+        return f"upload-{len(self.uploads)}"
+
+    async def send_attachment(self, chat_id, upload_id, *, text="", reply_to=None):
+        if self.on_send_attachment:
+            await self.on_send_attachment()
+        self._next_id += 1
+        self.sent.append((chat_id, f"{text} [{upload_id}]", reply_to))
         return str(self._next_id)
 
     async def add_reaction(self, chat_id, message_id, key):
@@ -245,6 +272,101 @@ async def test_repeated_upserts_dispatch_once(monkeypatch):
     await async_wait_until(lambda: adapter.handle_message.await_count >= 1)
     assert adapter.handle_message.await_count == 1
     await adapter.disconnect()
+
+
+# --- incoming photos ----------------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+PHOTO_URL = "mxc://local.beeper.com/photo1"
+ALWAYS = {"101": {"label": "notes", "mode": "always"}}
+
+
+def _photo(msg_id, *, caption="", url=PHOTO_URL, **attachment):
+    att = {"id": url, "srcURL": url, "type": "img", "mimeType": "image/png", "fileName": "../../../etc/cron.d/x.png",
+           "fileSize": len(PNG), "isSticker": False, **attachment}
+    return _msg(msg_id, text=caption, type="IMAGE", attachments=[att])
+
+
+async def _one_event(monkeypatch, message, *, assets=None, **extra):
+    client = FakeClient()
+    client.assets.update({PHOTO_URL: PNG} if assets is None else assets)
+    adapter, _, sock = await _connected(monkeypatch, client=client, **extra)
+    await _upsert(adapter, sock, 1, message)
+    await async_wait_until(lambda: adapter.handle_message.await_count == 1)
+    (event,) = _dispatched(adapter)
+    await adapter.disconnect()
+    return event, client
+
+
+@pytest.mark.asyncio
+async def test_a_photo_alone_wakes_an_always_chat_and_reaches_the_agent_as_a_private_file(monkeypatch):
+    event, client = await _one_event(monkeypatch, _photo(100), chats=ALWAYS)
+    assert (event.text, event.message_type, event.media_types) == ("", MessageType.PHOTO, ["image/png"])
+    (path,) = event.media_urls
+    cache = (Path(os.environ["HERMES_HOME"]) / "cache" / "images").resolve()
+    assert Path(path).resolve().parent == cache, "the sender's file name must never shape the path"
+    assert Path(path).read_bytes() == PNG
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert client.downloads == [(PHOTO_URL, 20 * 1024 * 1024)]
+
+
+@pytest.mark.asyncio
+async def test_a_photo_captioned_with_the_trigger_works_in_prefix_mode(monkeypatch):
+    event, _ = await _one_event(monkeypatch, _photo(100, caption="!agent use this for the post"))
+    assert (event.text, event.message_type, len(event.media_urls)) == ("use this for the post", MessageType.PHOTO, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_photo_without_the_trigger_is_not_downloaded_in_prefix_mode(monkeypatch):
+    client = FakeClient()
+    client.assets[PHOTO_URL] = PNG
+    adapter, _, sock = await _connected(monkeypatch, client=client)
+    await _upsert(adapter, sock, 1, _photo(100, caption="look"))
+    assert adapter.handle_message.await_count == 0
+    assert client.downloads == []
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_download_falls_back_to_the_placeholder_and_warns(monkeypatch, caplog):
+    with caplog.at_level(logging.WARNING):
+        event, _ = await _one_event(monkeypatch, _photo(100, caption="!agent this one"), assets={})
+    assert (event.text, event.message_type, event.media_urls) == ("[attachment: image] this one", MessageType.TEXT, [])
+    assert "could not pass a photo" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_bytes_that_are_not_an_image_are_not_cached(monkeypatch):
+    event, _ = await _one_event(monkeypatch, _photo(100), assets={PHOTO_URL: b"<html>error</html>"}, chats=ALWAYS)
+    assert (event.text, event.media_urls) == ("[attachment: image]", [])
+    assert not list((Path(os.environ["HERMES_HOME"]) / "cache" / "images").glob("*"))
+
+
+@pytest.mark.asyncio
+async def test_a_photo_over_the_size_cap_is_not_downloaded(monkeypatch):
+    event, client = await _one_event(monkeypatch, _photo(100, fileSize=3 * 1024 * 1024), chats=ALWAYS, max_image_mb=2)
+    assert (event.text, event.media_urls, client.downloads) == ("[attachment: image]", [], [])
+
+
+@pytest.mark.asyncio
+async def test_the_size_cap_is_passed_to_the_download(monkeypatch):
+    _, client = await _one_event(monkeypatch, _photo(100, fileSize=None), chats=ALWAYS, max_image_mb=2)
+    assert client.downloads == [(PHOTO_URL, 2 * 1024 * 1024)]
+
+
+@pytest.mark.parametrize("attachment", [{"isSticker": True}, {"type": "video", "mimeType": "video/mp4"},
+                                        {"mimeType": "application/pdf"}])
+@pytest.mark.asyncio
+async def test_stickers_and_other_files_keep_the_placeholder(monkeypatch, attachment):
+    event, client = await _one_event(monkeypatch, _photo(100, **attachment), chats=ALWAYS)
+    assert (event.media_urls, client.downloads) == ([], [])
+    assert event.text.startswith("[attachment: ")
+
+
+@pytest.mark.asyncio
+async def test_photo_downloads_can_be_turned_off(monkeypatch):
+    event, client = await _one_event(monkeypatch, _photo(100), chats=ALWAYS, download_images=False)
+    assert (event.text, event.media_urls, client.downloads) == ("[attachment: image]", [], [])
 
 
 # --- outbound -----------------------------------------------------------------------------
@@ -515,4 +637,87 @@ async def test_only_the_owner_can_run_slash_commands(monkeypatch):
     assert not policy_for_runner_source(runner, friend).can_run(friend.user_id, "model")
     assert policy_for_runner_source(runner, friend).can_run(friend.user_id, "help")
     assert policy_for_runner_source(runner, owner).can_run(OWNER, "model")
+    await adapter.disconnect()
+
+
+# --- outbound photos ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_send_image_file_uploads_the_photo_with_the_marker_caption_and_ignores_its_echo(monkeypatch, tmp_path):
+    adapter, client, sock = await _connected(monkeypatch)
+    photo = tmp_path / "cover.jpg"
+    photo.write_bytes(b"\xff\xd8jpeg")
+    result = await adapter.send_image_file(NOTES.id, str(photo), caption="Is this crop OK?", reply_to="100")
+    assert result.success
+    assert client.uploads == [(b"\xff\xd8jpeg", "cover.jpg", "image/jpeg")]
+    assert client.sent == [(NOTES.id, "🤖 Is this crop OK? [upload-1]", "100")]
+    await _upsert(adapter, sock, 1, _msg(result.message_id, text="🤖 Is this crop OK?", sort_key=99999))
+    assert adapter.handle_message.await_count == 0
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_send_image_file_without_a_caption_sends_the_photo_alone(monkeypatch, tmp_path):
+    adapter, client, _ = await _connected(monkeypatch)
+    photo = tmp_path / "a.png"
+    photo.write_bytes(b"png")
+    assert (await adapter.send_image_file(NOTES.id, str(photo))).success
+    assert (await adapter.send_image_file(NOTES.id, str(photo), caption="🤖")).success
+    assert client.sent == [(NOTES.id, " [upload-1]", None), (NOTES.id, " [upload-2]", None)]
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_send_image_file_refuses_other_chats_and_files_that_are_not_photos(monkeypatch, tmp_path):
+    adapter, client, _ = await _connected(monkeypatch)
+    photo, notes = tmp_path / "a.jpg", tmp_path / "notes.txt"
+    photo.write_bytes(b"jpg")
+    notes.write_text("secret")
+    assert not (await adapter.send_image_file(OTHER, str(photo))).success
+    assert not (await adapter.send_image_file(NOTES.id, str(notes))).success
+    assert not (await adapter.send_image_file(NOTES.id, str(tmp_path / "missing.jpg"))).success
+    assert (client.uploads, client.sent) == ([], [])
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_the_echo_of_a_sent_photo_never_wakes_the_agent_even_as_a_new_message_without_caption(monkeypatch, tmp_path):
+    # LINE splits a photo and its caption: the photo comes back with a new ID and no text, from the owner's account.
+    adapter, _, sock = await _connected(monkeypatch, chats=ALWAYS)
+    photo = tmp_path / "cover.jpg"
+    photo.write_bytes(PNG)
+    assert (await adapter.send_image_file(NOTES.id, str(photo), caption="Is this crop OK?")).success
+    await _upsert(adapter, sock, 1, _photo("echo-photo", sort_key=99998, fileName="cover.jpg", fileSize=len(PNG)))
+    await _upsert(adapter, sock, 2, _msg("echo-caption", text="🤖", sort_key=99999))
+    assert adapter.handle_message.await_count == 0
+    # The owner's own, different photo still wakes the agent.
+    await _upsert(adapter, sock, 3, _photo("owner-photo", sort_key=100000, fileName="IMG_1.jpg", fileSize=len(PNG)))
+    await async_wait_until(lambda: adapter.handle_message.await_count == 1)
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_the_echo_of_a_photo_is_ignored_even_when_it_arrives_before_the_send_returns(monkeypatch, tmp_path):
+    adapter, client, sock = await _connected(monkeypatch, chats=ALWAYS)
+    photo = tmp_path / "cover.jpg"
+    photo.write_bytes(PNG)
+
+    async def _echo_first():  # LINE echoes the photo while the send request still waits
+        await _upsert(adapter, sock, 1, _photo("echo-photo", sort_key=99998, fileName="cover.jpg", fileSize=len(PNG)))
+    client.on_send_attachment = _echo_first
+    assert (await adapter.send_image_file(NOTES.id, str(photo))).success
+    assert adapter.handle_message.await_count == 0
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_already_starts_with_the_marker_gets_it_once(monkeypatch, tmp_path):
+    adapter, client, _ = await _connected(monkeypatch)
+    await adapter.send(NOTES.id, "🤖 🤖 Done!")
+    photo = tmp_path / "a.jpg"
+    photo.write_bytes(b"jpg")
+    await adapter.send_image_file(NOTES.id, str(photo), caption="🤖 Here it is")
+    assert [text for _, text, _ in client.sent] == ["🤖 Done!", "🤖 Here it is [upload-1]"]
+    assert not (await adapter.send(NOTES.id, "🤖")).success, "a reply that is only the marker sends nothing"
     await adapter.disconnect()
