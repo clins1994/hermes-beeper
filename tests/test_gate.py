@@ -173,3 +173,5 @@ def test_own_reply_with_a_custom_emoji_marker_is_dropped_when_echoed_as_html(mak
     assert gate.evaluate(echoed, _rule(mode="always")) is Drop.MARKER
     other = make_message(text='<img src="mxc://local.beeper.com/other" alt="x"> !agent hi')
     assert gate.evaluate(other, _rule()) is not Drop.MARKER
+    longer = make_message(text='<img src="mxc://local.beeper.com/flex2" alt="x"> my own emoji')
+    assert gate.evaluate(longer, _rule(mode="always")) is not Drop.MARKER, "only the exact marker src is the agent's"

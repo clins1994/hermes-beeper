@@ -25,6 +25,7 @@ from .config import ChatRule, RateLimits
 from .events import MEDIA_TYPES, TEXT_TYPE, BeeperMessage, sort_key_after
 
 _IMAGE_MARKER = re.compile(r"!\[[^\]]*\]\((mxc://[^)\s]+)\)")  # a custom emoji reply marker
+_IMG_SRC = re.compile(r"""\ssrc=["']([^"']*)["']""")  # the src of an echoed <img> tag
 
 
 class Drop(Enum):
@@ -122,7 +123,10 @@ class IntakeGate:
         if text.startswith(marker):
             return True
         image = _IMAGE_MARKER.match(marker)
-        return bool(image) and text.lstrip().startswith("<img") and image.group(1) in text.split(">", 1)[0]
+        if not image or not text.lstrip().lower().startswith("<img"):
+            return False
+        src = _IMG_SRC.search(text.split(">", 1)[0])
+        return bool(src) and src.group(1) == image.group(1)
 
     def __init__(self, *, reply_marker: str, breaker: ReplyBreaker, cursors: dict[str, str] | None = None) -> None:
         self.reply_marker = reply_marker
