@@ -61,6 +61,7 @@ PLATFORM_HINT = (  # facts about the channel only: tone, length and persona belo
 
 
 _EMOJI_CODE = re.compile(r":([a-z0-9_]+):")  # :name: of a custom emoji in a reply
+_CODE_SPAN = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)  # code blocks and inline code keep their text
 
 
 @dataclass(frozen=True)
@@ -453,11 +454,14 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         return SendResult(success=True, message_id=pending_id)
 
     def _expand_emoji(self, text: str) -> str:
-        """``:name:`` for a configured custom emoji becomes a Markdown image of its mxc; other text is unchanged."""
+        """``:name:`` for a configured custom emoji becomes a Markdown image of its mxc; code and other text are unchanged."""
         table = self.settings.emoji
         if not table:
             return text
-        return _EMOJI_CODE.sub(lambda m: f"![{m.group(1)}]({table[m.group(1)]})" if m.group(1) in table else m.group(0), text)
+        def expand(part: str) -> str:
+            return _EMOJI_CODE.sub(lambda m: f"![{m.group(1)}]({table[m.group(1)]})" if m.group(1) in table else m.group(0), part)
+        # re.split with a capture group puts code spans at the odd indexes.
+        return "".join(part if i % 2 else expand(part) for i, part in enumerate(_CODE_SPAN.split(text)))
 
     def _without_marker(self, text: str) -> str:
         """The agent often copies the marker from its earlier replies; the adapter adds it, so drop it."""
