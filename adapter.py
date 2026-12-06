@@ -20,6 +20,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +58,10 @@ PLATFORM_HINT = (  # facts about the channel only: tone, length and persona belo
     "marker is added to the start of every message you send, so do not write it yourself. Most of "
     "these networks show Markdown as raw text."
 )
+
+
+_EMOJI_CODE = re.compile(r":([a-z0-9_]+):")  # :name: of a custom emoji in a reply
+_CODE_SPAN = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)  # code blocks and inline code keep their text
 
 
 @dataclass(frozen=True)
@@ -398,7 +403,7 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
             return SendResult(success=False, error="Beeper: chat is not in gateway.platforms.beeper.chats; refusing to send")
         text = (content or "").strip("\r\n").rstrip()  # keep leading spaces: they can be ASCII art
         marker = self.settings.reply_marker
-        text = self._without_marker(text)
+        text = self._expand_emoji(self._without_marker(text))
         if not text.strip():
             return SendResult(success=False, error="Beeper send requires text")
         chunks = self.truncate_message(text, self.MAX_MESSAGE_LENGTH - len(marker))
@@ -431,7 +436,7 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
             data = path.read_bytes()
         except OSError as exc:
             return SendResult(success=False, error=f"Beeper: cannot read {path.name}: {type(exc).__name__}")
-        caption_text = self._without_marker((caption or "").strip())
+        caption_text = self._expand_emoji(self._without_marker((caption or "").strip()))
         text = f"{self.settings.reply_marker}{caption_text}".rstrip() if caption_text else ""
         self.gate.breaker.record(active.info.id)
         if self.settings.dry_run:
@@ -447,6 +452,16 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
             return SendResult(success=False, error=str(exc), retryable=exc.retryable)
         self.gate.note_sent(pending_id)
         return SendResult(success=True, message_id=pending_id)
+
+    def _expand_emoji(self, text: str) -> str:
+        """``:name:`` for a configured custom emoji becomes a Markdown image of its mxc; code and other text are unchanged."""
+        table = self.settings.emoji
+        if not table:
+            return text
+        def expand(part: str) -> str:
+            return _EMOJI_CODE.sub(lambda m: f"![{m.group(1)}]({table[m.group(1)]})" if m.group(1) in table else m.group(0), part)
+        # re.split with a capture group puts code spans at the odd indexes.
+        return "".join(part if i % 2 else expand(part) for i, part in enumerate(_CODE_SPAN.split(text)))
 
     def _without_marker(self, text: str) -> str:
         """The agent often copies the marker from its earlier replies; the adapter adds it, so drop it."""

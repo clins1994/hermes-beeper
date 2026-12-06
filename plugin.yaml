@@ -1,14 +1,14 @@
 name: beeper-platform
 label: Beeper
 kind: platform
-version: 0.2.0
+version: 0.3.0
 requires_hermes: ">=0.23.3"
 description: >
   Beeper Desktop API gateway adapter for Hermes Agent. Brings Hermes into the
   owner's own chats on every network Beeper Desktop connects (WhatsApp, Signal,
   Telegram, LINE, iMessage and more), posting from the owner's account.
   Inbound over the Desktop API WebSocket with REST backfill; outbound over REST.
-  Photos in both directions.
+  Photos in both directions, and custom emoji in replies.
   Deny-by-default per-chat allowlist, trigger prefix, reply marker, loop
   prevention and dry-run mode.
 author: clins1994

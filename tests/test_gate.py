@@ -164,3 +164,14 @@ def test_recorded_session_in_always_mode_admits_each_owner_message_once_and_no_r
     own_reactions = {m.id for f in ws_frames for m in f.messages if m.is_sender and m.type == "REACTION"}
     assert own_reactions and not own_reactions & set(ids)
     assert all(owner_id not in d.text for _, d in admitted)
+
+
+def test_own_reply_with_a_custom_emoji_marker_is_dropped_when_echoed_as_html(make_message):
+    gate = IntakeGate(reply_marker="![hamu](mxc://local.beeper.com/flex) ",
+                      breaker=ReplyBreaker(RateLimits(), clock=_Clock()))
+    echoed = make_message(text='<p><img src="mxc://local.beeper.com/flex" alt="hamu"> pick hakuba 47</p>')
+    assert gate.evaluate(echoed, _rule(mode="always")) is Drop.MARKER
+    other = make_message(text='<img src="mxc://local.beeper.com/other" alt="x"> !agent hi')
+    assert gate.evaluate(other, _rule()) is not Drop.MARKER
+    longer = make_message(text='<img src="mxc://local.beeper.com/flex2" alt="x"> my own emoji')
+    assert gate.evaluate(longer, _rule(mode="always")) is not Drop.MARKER, "only the exact marker src is the agent's"

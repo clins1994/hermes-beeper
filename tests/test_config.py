@@ -67,3 +67,12 @@ def test_wildcard_invoker_admits_everyone_in_that_chat():
 def test_invalid_settings_fail_loudly(extra, fragment):
     with pytest.raises(BeeperConfigError, match=fragment):
         parse_settings(extra)
+
+
+def test_custom_emoji_map_is_validated() -> None:
+    settings = parse_settings({"emoji": {"hamu_party": "mxc://local.beeper.com/abc_DEF-1"}})
+    assert dict(settings.emoji) == {"hamu_party": "mxc://local.beeper.com/abc_DEF-1"}
+    assert dict(parse_settings({}).emoji) == {}
+    for bad in ({"Party": "mxc://a/b"}, {"party": "https://example.com/p.png"}, {"party": "mxc://a/b) x"}):
+        with pytest.raises(BeeperConfigError):
+            parse_settings({"emoji": bad})

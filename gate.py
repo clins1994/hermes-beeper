@@ -14,6 +14,7 @@ friends' messages all arrive as ordinary ``message.upserted`` events. Layers, in
 
 from __future__ import annotations
 
+import re
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
@@ -22,6 +23,9 @@ from enum import Enum
 
 from .config import ChatRule, RateLimits
 from .events import MEDIA_TYPES, TEXT_TYPE, BeeperMessage, sort_key_after
+
+_IMAGE_MARKER = re.compile(r"!\[[^\]]*\]\((mxc://[^)\s]+)\)")  # a custom emoji reply marker
+_IMG_SRC = re.compile(r"""\ssrc=["']([^"']*)["']""")  # the src of an echoed <img> tag
 
 
 class Drop(Enum):
@@ -113,6 +117,17 @@ class ReplyBreaker:
 class IntakeGate:
     """Stateful gate: sent IDs, handled IDs and per-chat cursors. One per adapter."""
 
+    def _has_marker(self, text: str) -> bool:
+        """The marker as sent or, for a custom emoji marker (``![name](mxc://...)``), its image as echoed in HTML."""
+        marker = self.reply_marker.strip()
+        if text.startswith(marker):
+            return True
+        image = _IMAGE_MARKER.match(marker)
+        if not image or not text.lstrip().lower().startswith("<img"):
+            return False
+        src = _IMG_SRC.search(text.split(">", 1)[0])
+        return bool(src) and src.group(1) == image.group(1)
+
     def __init__(self, *, reply_marker: str, breaker: ReplyBreaker, cursors: dict[str, str] | None = None) -> None:
         self.reply_marker = reply_marker
         self.breaker = breaker
@@ -142,7 +157,7 @@ class IntakeGate:
     def _loop_drop(self, msg: BeeperMessage) -> Drop | None:
         if msg.id in self.sent_ids:
             return Drop.ECHO
-        if msg.is_sender and msg.text.startswith(self.reply_marker.strip()):
+        if msg.is_sender and self._has_marker(msg.text):
             return Drop.MARKER
         if msg.is_sender and any(a.fingerprint in self.sent_files for a in msg.attachments if a.fingerprint):
             return Drop.ECHO

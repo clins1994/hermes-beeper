@@ -78,7 +78,7 @@ Per-chat settings:
 | `toolsets` | the platform toolsets | Toolsets for this chat only. |
 | `processing_reaction` | the global value | A different reaction for this chat, or `""` to turn it off. |
 
-Global settings: `base_url` (default `http://127.0.0.1:23373`), `max_backfill_age_seconds` (default 600), `download_images` (default `true`), `max_image_mb` (default 20), and `rate_limit` with `per_chat_seconds` (2), `global_per_minute` (20), `breaker_replies` (10) and `breaker_window_seconds` (600).
+Global settings: `base_url` (default `http://127.0.0.1:23373`), `max_backfill_age_seconds` (default 600), `download_images` (default `true`), `max_image_mb` (default 20), `emoji` (a map of custom emoji, see [Custom emoji](#custom-emoji)), and `rate_limit` with `per_chat_seconds` (2), `global_per_minute` (20), `breaker_replies` (10) and `breaker_window_seconds` (600).
 
 ## Photos
 
@@ -95,6 +95,26 @@ The agent can also send a photo, for example to show an edit and ask whether it 
 - Hermes checks the path first. By default it allows any file outside its denylist (system folders, `~/.ssh`, Hermes secrets). In chats with other people, limit it to the folders the agent works in: set `HERMES_MEDIA_DELIVERY_STRICT=1` and `HERMES_MEDIA_ALLOW_DIRS`.
 - The caption starts with the reply marker. A photo without a caption goes alone, because some networks (LINE) show a caption as a separate message.
 - Some networks echo a sent photo back as a new message, with a new ID and no caption. The plugin recognizes the echo by file name and size, so it never wakes the agent.
+
+## Custom emoji
+
+You can give the agent its own emoji, for example from a LINE emoji pack you own. Map a name to the emoji's `mxc://` image and tell the agent in `SOUL.md` which names it may use:
+
+```yaml
+gateway:
+  platforms:
+    beeper:
+      reply_marker: "![hamu](mxc://local.beeper.com/abc...) "   # an emoji can also be the marker
+      emoji:
+        hamu_party: mxc://local.beeper.com/def...
+        hamu_sob: mxc://local.beeper.com/ghi...
+```
+
+- `:hamu_party:` in a reply is sent as an inline image of that `mxc://`. An unknown name stays as text, so `10:30:00` is safe.
+- The network decides how the image looks. The LINE bridge sends an image it knows as a LINE emoji (one it has received in a chat, from a pack you own) as that native emoji. Other networks may show a small image or only the name.
+- Names are lowercase letters, digits and `_`. Each value must be an `mxc://` URI. Get one from a message that has the emoji: `GET /v1/chats/{chatID}/messages` shows it in the `<img src="mxc://...">` of the message text.
+- A reply marker that is an emoji image still marks the agent's own messages: the plugin recognizes the image when the reply comes back as HTML.
+- `processing_reaction` can be an `mxc://` too, if the network can react with that emoji.
 
 Start the gateway with `hermes gateway run`. Run it in dry-run first, read `beeper/dry-run.jsonl`, then set `dry_run: false`.
 
