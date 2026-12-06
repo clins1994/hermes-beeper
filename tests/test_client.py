@@ -120,3 +120,10 @@ async def test_upload_then_send_attachment() -> None:
     upload, send = seen
     assert upload.method == "POST" and b'filename="a.png"' in upload.content and PNG in upload.content
     assert json.loads(send.content) == {"attachment": {"uploadID": "up-1"}, "text": "🤖 hi", "replyToMessageID": "5"}
+
+
+def test_custom_emoji_images_pass_through_unescaped() -> None:
+    sent = literal_text("![hamu](mxc://local.beeper.com/a_B-1) yo! *a* ![hamu_hi](mxc://local.beeper.com/k_v)")
+    assert sent == "![hamu](mxc://local.beeper.com/a_B-1) yo\\! \\*a\\* ![hamu_hi](mxc://local.beeper.com/k_v)"
+    # Only images of an mxc with a plain name are kept; anything else is escaped as before.
+    assert literal_text("![x](https://example.com/a.png)").startswith("\\!\\[x\\]\\(https")

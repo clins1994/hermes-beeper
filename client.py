@@ -67,6 +67,7 @@ class MessagePage:
 
 _MD_PUNCT = re.compile(r"([!-/:-@\[-`{-~])")
 _SPACE_RUN = re.compile(r"(?m)^ +| {2,}")
+_EMOJI_IMAGE = re.compile(r"(!\[[a-z0-9_]+\]\(mxc://[A-Za-z0-9._:-]+/[A-Za-z0-9_-]+\))")
 _FENCE = re.compile(r"(^```[^\n`]*\n.*?\n```[ \t]*$)", re.S | re.M)  # fences count only at line starts
 _BLANK = "\u2800"  # braille blank: bridges strip leading spaces and no-break spaces, not this
 
@@ -82,8 +83,14 @@ def literal_text(text: str) -> str:
     """
     parts = _FENCE.split(text)
     for index in range(0, len(parts), 2):
-        escaped = _MD_PUNCT.sub(r"\\\1", parts[index])
-        parts[index] = _SPACE_RUN.sub(lambda m: _BLANK * len(m.group(0)), escaped)
+        # Custom emoji images (from the emoji setting) stay Markdown; everything around them is escaped.
+        pieces = _EMOJI_IMAGE.split(parts[index])
+        for j in range(0, len(pieces), 2):
+            # A single space right after an emoji is an ordinary word gap, not leading indentation.
+            gap = " " if j > 0 and pieces[j].startswith(" ") and not pieces[j].startswith("  ") else ""
+            escaped = _MD_PUNCT.sub(r"\\\1", pieces[j][len(gap):])
+            pieces[j] = gap + _SPACE_RUN.sub(lambda m: _BLANK * len(m.group(0)), escaped)
+        parts[index] = "".join(pieces)
     return "".join(parts)
 
 

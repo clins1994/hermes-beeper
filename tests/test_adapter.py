@@ -721,3 +721,14 @@ async def test_a_reply_that_already_starts_with_the_marker_gets_it_once(monkeypa
     assert [text for _, text, _ in client.sent] == ["🤖 Done!", "🤖 Here it is [upload-1]"]
     assert not (await adapter.send(NOTES.id, "🤖")).success, "a reply that is only the marker sends nothing"
     await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_custom_emoji_codes_become_images_and_the_marker_can_be_one(monkeypatch):
+    flex, party = "mxc://local.beeper.com/flex", "mxc://local.beeper.com/party"
+    adapter, client, sock = await _connected(monkeypatch, reply_marker=f"![hamu]({flex}) ",
+                                             emoji={"hamu_party": party})
+    result = await adapter.send(NOTES.id, "powder day :hamu_party: at 10:30:00 :nope:", reply_to="100")
+    assert result.success
+    assert client.sent == [(NOTES.id, f"![hamu]({flex}) powder day ![hamu_party]({party}) at 10:30:00 :nope:", "100")]
+    await adapter.disconnect()

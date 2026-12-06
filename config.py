@@ -8,8 +8,9 @@ gateway start instead of silently widening or narrowing who the agent answers.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 DEFAULT_BASE_URL = "http://127.0.0.1:23373"
@@ -67,6 +68,9 @@ class BeeperSettings:
     chats: tuple[ChatRule, ...]
     download_images: bool = True
     max_image_bytes: int = DEFAULT_MAX_IMAGE_MB * 1024 * 1024
+    # Custom emoji: name -> mxc:// URI. ":name:" in a reply is sent as an inline image; bridges that know
+    # the image (for example LINE emoji the LINE bridge has seen) send it as the network's own emoji.
+    emoji: Mapping[str, str] = field(default_factory=dict)
 
 
 def _str(extra: Mapping[str, Any], key: str, default: str) -> str:
@@ -190,6 +194,22 @@ def parse_settings(extra: Mapping[str, Any]) -> BeeperSettings:
         max_backfill_age_seconds=_positive(extra.get("max_backfill_age_seconds", 600), "max_backfill_age_seconds"),
         rate_limits=_rate_limits(extra.get("rate_limit")),
         chats=tuple(_chat_rule(k, v, trigger) for k, v in raw_chats.items()),
+        emoji=_emoji(extra.get("emoji")),
         download_images=_bool(extra.get("download_images", True), "download_images"),
         max_image_bytes=int(_positive(extra.get("max_image_mb", DEFAULT_MAX_IMAGE_MB), "max_image_mb") * 1024 * 1024),
     )
+
+
+def _emoji(value: Any) -> dict[str, str]:
+    if not value:
+        return {}
+    if not isinstance(value, Mapping):
+        raise BeeperConfigError("gateway.platforms.beeper.emoji must be a mapping of name -> mxc:// URI")
+    out: dict[str, str] = {}
+    for name, uri in value.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]+", name):
+            raise BeeperConfigError(f"gateway.platforms.beeper.emoji name {name!r} must be lowercase letters, digits or _")
+        if not isinstance(uri, str) or not re.fullmatch(r"mxc://[A-Za-z0-9._:-]+/[A-Za-z0-9_-]+", uri):
+            raise BeeperConfigError(f"gateway.platforms.beeper.emoji.{name} must be an mxc:// URI")
+        out[name] = uri
+    return out
