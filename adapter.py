@@ -86,12 +86,21 @@ def _line_audio(data: bytes, limit: int) -> bytes:
     """Native LINE needs AAC-LC in a seekable M4A container for MP3 replies."""
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "audio.m4a"
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-f", "mp3", "-i", "pipe:0", "-map", "0:a:0",
-             "-map_metadata", "-1", "-c:a", "aac", "-profile:a", "aac_low", "-ar", "44100",
-             "-ac", "1", "-b:a", "128k", "-movflags", "+faststart", str(output)],
-            input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
-        )
+        # Keep noisy decoder output out of memory. Only read a short diagnostic on failure.
+        with tempfile.TemporaryFile() as errors:
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-v", "error", "-f", "mp3", "-i", "pipe:0", "-map", "0:a:0",
+                     "-map_metadata", "-1", "-c:a", "aac", "-profile:a", "aac_low", "-ar", "44100",
+                     "-ac", "1", "-b:a", "128k", "-movflags", "+faststart", str(output)],
+                    input=data, stdout=subprocess.DEVNULL, stderr=errors, check=True, timeout=30,
+                )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                errors.seek(0)
+                detail = errors.read(512).decode("utf-8", errors="replace").replace(str(output), output.name)
+                logger.warning("[beeper] LINE ffmpeg conversion failed (%s): %s",
+                               type(exc).__name__, " ".join(detail.split()) or "no diagnostic")
+                raise
         with output.open("rb") as stream:
             return stream.read(limit + 1)
 
@@ -488,8 +497,12 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         if mime_type == "audio/mpeg" and _is_line(active.info):
             try:
                 data = await asyncio.to_thread(_line_audio, data, self.settings.max_image_bytes)
-            except (OSError, subprocess.SubprocessError):
-                return SendResult(success=False, error="Beeper: LINE MP3 conversion failed. Check ffmpeg and the audio file.")
+            except OSError as exc:
+                logger.warning("[beeper] LINE ffmpeg conversion failed (%s): %s",
+                               type(exc).__name__, exc.strerror or "I/O error")
+                return SendResult(success=False, error="Beeper: LINE conversion unavailable. Check ffmpeg and temporary storage.")
+            except subprocess.SubprocessError:
+                return SendResult(success=False, error="Beeper: LINE MP3 conversion failed.")
             file_name = path.with_suffix(".m4a").name
             mime_type = "audio/mp4"
             if len(data) > self.settings.max_image_bytes:

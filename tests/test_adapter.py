@@ -841,7 +841,7 @@ async def test_line_mp3_upload_and_early_echo(monkeypatch, tmp_path, network, ac
 
 
 @pytest.mark.asyncio
-async def test_line_conversion_failures_do_not_upload(monkeypatch, tmp_path):
+async def test_line_conversion_failures_do_not_upload(monkeypatch, tmp_path, caplog):
     client = FakeClient([replace(NOTES, network="LINE")])
     adapter, _, _ = await _connected(monkeypatch, client=client, chats=ALWAYS, max_image_mb=1)
     clip = tmp_path / "clip.mp3"
@@ -852,6 +852,7 @@ async def test_line_conversion_failures_do_not_upload(monkeypatch, tmp_path):
 
     monkeypatch.setattr("beeper_platform.adapter._line_audio", missing)
     assert "ffmpeg" in (await adapter.send_voice(NOTES.id, str(clip))).error
+    assert "FileNotFoundError" in caplog.text
     monkeypatch.setattr("beeper_platform.adapter._line_audio", lambda data, limit: bytes(limit + 1))
     assert "max_image_mb" in (await adapter.send_voice(NOTES.id, str(clip))).error
     assert not client.uploads and not client.sent
@@ -887,3 +888,26 @@ async def test_line_tts_upload_is_faststart_aac_lc(monkeypatch, tmp_path):
     probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", "pipe:0"], input=audio)
     stream, = json.loads(probe)["streams"]
     assert (stream["codec_name"], stream["profile"]) == ("aac", "LC")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired, subprocess.CalledProcessError])
+async def test_line_ffmpeg_diagnostic_is_bounded_and_log_only(monkeypatch, tmp_path, caplog, failure):
+    client = FakeClient([replace(NOTES, network="LINE")])
+    adapter, _, _ = await _connected(monkeypatch, client=client, chats=ALWAYS)
+    clip = tmp_path / "clip.mp3"
+    clip.write_bytes(b"input")
+
+    def fail(command, *, stderr, **kwargs):
+        stderr.write(b"decoder\nerror " + command[-1].encode() + b"x" * 512 + b"end-marker")
+        if failure is subprocess.TimeoutExpired:
+            raise failure(command, 30)
+        raise failure(1, command)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    result = await adapter.send_voice(NOTES.id, str(clip))
+    assert not result.success and "decoder" not in result.error
+    assert failure.__name__ in caplog.text and "decoder error audio.m4a" in caplog.text
+    assert "end-marker" not in caplog.text
+    assert not client.uploads and not client.sent
+    await adapter.disconnect()
