@@ -21,6 +21,8 @@ import logging
 import mimetypes
 import os
 import re
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,6 +70,30 @@ _CODE_SPAN = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)  # code bloc
 class ActiveChat:
     rule: ChatRule
     info: ChatInfo
+
+
+def _is_line(info: ChatInfo) -> bool:
+    # Self-hosted bridges can all report "bridgev2". Match the account type, never the chat title.
+    network = info.network.casefold()
+    if network in {"line", "sh-line"}:
+        return True
+    return network in {"", "bridgev2"} and bool(
+        re.match(r"^(?:bridgev2[:/_-])?(?:sh-)?line(?:$|[:/_-])", info.account_id, re.IGNORECASE)
+    )
+
+
+def _line_audio(data: bytes, limit: int) -> bytes:
+    """Native LINE needs AAC-LC in a seekable M4A container for MP3 replies."""
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "audio.m4a"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "mp3", "-i", "pipe:0", "-map", "0:a:0",
+             "-map_metadata", "-1", "-c:a", "aac", "-profile:a", "aac_low", "-ar", "44100",
+             "-ac", "1", "-b:a", "128k", "-movflags", "+faststart", str(output)],
+            input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
+        )
+        with output.open("rb") as stream:
+            return stream.read(limit + 1)
 
 
 class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
@@ -458,11 +484,21 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         if self.settings.dry_run:
             return self._dry_run_send(active, f"{text} [{kind}: {path.name}]", reply_to)
         assert self._client is not None
+        file_name = path.name
+        if mime_type == "audio/mpeg" and _is_line(active.info):
+            try:
+                data = await asyncio.to_thread(_line_audio, data, self.settings.max_image_bytes)
+            except (OSError, subprocess.SubprocessError):
+                return SendResult(success=False, error="Beeper: LINE MP3 conversion failed. Check ffmpeg and the audio file.")
+            file_name = path.with_suffix(".m4a").name
+            mime_type = "audio/mp4"
+            if len(data) > self.settings.max_image_bytes:
+                return SendResult(success=False, error=f"Beeper: {file_name} is over max_image_mb")
         await self._pacer.acquire(active.info.id)
         # Before the send: its echo can arrive while the send request is still waiting for the network.
-        self.gate.note_sent_file(path.name, len(data))
+        self.gate.note_sent_file(file_name, len(data))
         try:
-            upload_id = await self._client.upload_asset(data, file_name=path.name, mime_type=mime_type)
+            upload_id = await self._client.upload_asset(data, file_name=file_name, mime_type=mime_type)
             pending_id = await self._client.send_attachment(active.info.id, upload_id, text=text, reply_to=reply_to)
         except BeeperApiError as exc:
             return SendResult(success=False, error=str(exc), retryable=exc.retryable)

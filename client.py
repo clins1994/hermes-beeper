@@ -55,6 +55,7 @@ class ChatInfo:
     title: str
     network: str
     chat_type: str  # "single" or "group"
+    account_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,7 @@ class BeeperClient:
             raise BeeperApiError(f"chat {chat_key!r} returned no ID")
         return ChatInfo(
             id=str(data["id"]), local_id=str(data.get("localChatID") or ""), title=str(data.get("title") or ""),
+            account_id=str(data.get("accountID") or ""),
             network=str(data.get("network") or ""), chat_type=str(data.get("type") or "single"))
 
     async def list_messages(self, chat_id: str, *, before: str | None = None) -> MessagePage:
