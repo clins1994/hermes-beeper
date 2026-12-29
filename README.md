@@ -17,7 +17,7 @@ Read this before you install:
 - It sends messages, and optionally reactions, **as you**, only in the chats that you list.
 - It writes two files under your Hermes home: `beeper/chat-cursors.json` (the last handled message per chat) and, in dry-run mode, `beeper/dry-run.jsonl` (the replies it would have sent). Both are owner-only (mode 600).
 - When a message that wakes the agent has photos, it downloads them from the Desktop API into Hermes' image cache (`cache/images/` under your Hermes home, folder mode 700, files mode 600), so the agent can see them. Turn this off with `download_images: false`.
-- When the agent sends a photo, the plugin uploads it to the Desktop API (`POST /v1/assets/upload`) and sends it **as you**, only in the chats that you list. It sends only image files up to `max_image_mb`, and Hermes checks the path first (see [Photos](#photos)).
+- When the agent sends a photo or audio clip, the plugin uploads it to the Desktop API (`POST /v1/assets/upload`) and sends it **as you**, only in the chats that you list. Both use the same size limit of `max_image_mb`, and Hermes checks the path first (see [Photos](#photos)).
 - It never marks chats as read and never sends typing indicators. Replying or reacting on some networks can still mark a chat as read on your side. That is the network's behavior.
 - No telemetry.
 
@@ -56,7 +56,7 @@ gateway:
       reply_marker: "🤖 "        # added to every reply, cannot be empty
       processing_reaction: ""    # for example "👀" on the triggering message while the agent works
       download_images: true      # pass photos to the agent as files (default true)
-      max_image_mb: 20           # skip photos larger than this (default 20)
+      max_image_mb: 20           # skip photos and outgoing audio larger than this (default 20)
       chats:
         "101":                   # your notes-to-self chat
           label: notes           # used in logs only
@@ -95,6 +95,14 @@ The agent can also send a photo, for example to show an edit and ask whether it 
 - Hermes checks the path first. By default it allows any file outside its denylist (system folders, `~/.ssh`, Hermes secrets). In chats with other people, limit it to the folders the agent works in: set `HERMES_MEDIA_DELIVERY_STRICT=1` and `HERMES_MEDIA_ALLOW_DIRS`.
 - The caption starts with the reply marker. A photo without a caption goes alone, because some networks (LINE) show a caption as a separate message.
 - Some networks echo a sent photo back as a new message, with a new ID and no caption. The plugin recognizes the echo by file name and size, so it never wakes the agent.
+
+## Outgoing audio
+
+When Hermes generates a spoken reply, the plugin sends the resulting file through `send_voice`. Choose the voice and text-to-speech service in Hermes. The plugin does no synthesis or conversion.
+
+- Supported files are MP3, OGG, Opus, WAV and M4A. The receiving network and app decide whether the clip looks like a voice note or a file attachment.
+- Audio follows the same chat allowlist, `max_image_mb` limit and reply marker rules as photos. Dry-run mode records the file name and caption without uploading anything.
+- Incoming voice notes still appear as placeholders.
 
 ## Custom emoji
 
@@ -149,7 +157,7 @@ The Desktop API WebSocket is documented as at-most-once, with no replay after a 
 
 ## Limits
 
-- Text and photos in, text and photos out, and replies. Other incoming media (videos, voice notes, files, stickers) shows to the agent as a placeholder such as `[attachment: video]`. The agent cannot send other files.
+- Text and photos in, text, photos and audio out, and replies. Other incoming media (videos, voice notes, files, stickers) shows to the agent as a placeholder such as `[attachment: video]`. The agent cannot send other files.
 - The Desktop API must run on the same machine as Hermes, or be reachable through `base_url`.
 
 ## Development

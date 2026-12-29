@@ -747,3 +747,70 @@ async def test_send_image_file_expands_custom_emoji_in_the_caption(monkeypatch, 
     assert (await adapter.send_image_file(NOTES.id, str(photo), caption=":hamu_party: hi")).success
     assert client.sent == [(NOTES.id, f"🤖 ![hamu_party]({party}) hi [upload-1]", None)]
     await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_voice_attachment_respects_chat_and_file_restrictions(monkeypatch, tmp_path):
+    adapter, client, _ = await _connected(monkeypatch)
+    clip = tmp_path / "summary.mp3"
+    clip.write_bytes(b"ID3audio")
+    assert not (await adapter.send_voice(OTHER, str(clip))).success
+    assert not (await adapter.send_voice(NOTES.id, __file__)).success
+    assert (await adapter.send_voice(NOTES.id, str(clip), reply_to="100")).success
+    assert client.uploads == [(b"ID3audio", "summary.mp3", "audio/mpeg")]
+    assert client.sent == [(NOTES.id, " [upload-1]", "100")]
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("suffix", "mime"), [
+    ("OGG", "audio/ogg"), ("opus", "audio/ogg"), ("wav", "audio/wav"), ("m4a", "audio/mp4"),
+])
+async def test_voice_caption_and_mime(monkeypatch, tmp_path, suffix, mime):
+    adapter, client, _ = await _connected(monkeypatch)
+    clip = tmp_path / f"clip.{suffix}"
+    clip.write_bytes(b"audio")
+    assert (await adapter.send_voice(NOTES.id, str(clip), caption="Summary", is_voice=True)).success
+    assert client.uploads == [(b"audio", clip.name, mime)]
+    assert client.sent == [(NOTES.id, "🤖 Summary [upload-1]", None)]
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_voice_size_limit_and_dry_run(monkeypatch, tmp_path):
+    adapter, client, _ = await _connected(monkeypatch, dry_run=True, max_image_mb=1)
+    clip = tmp_path / "clip.mp3"
+    clip.write_bytes(bytes(1024 * 1024 + 1))
+    assert not (await adapter.send_voice(NOTES.id, str(clip))).success
+    clip.write_bytes(b"audio")
+    assert (await adapter.send_voice(NOTES.id, str(clip))).success
+    record = json.loads(cursor_store.cursor_path().with_name("dry-run.jsonl").read_text().splitlines()[-1])
+    assert "[audio: clip.mp3]" in record["text"]
+    assert client.uploads == client.sent == []
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message_type", ["AUDIO", "VOICE"])
+async def test_captionless_audio_echo_is_ignored_before_and_after_send_returns(monkeypatch, tmp_path, message_type):
+    adapter, client, sock = await _connected(monkeypatch, chats=ALWAYS)
+    clip = tmp_path / "summary.mp3"
+    data = b"ID3audio"
+    clip.write_bytes(data)
+
+    def audio(message_id, sort_key, size):
+        attachment = {"type": "audio", "mimeType": "audio/mpeg", "fileName": clip.name, "fileSize": size}
+        return _msg(message_id, text="", sort_key=sort_key, type=message_type, attachments=[attachment])
+
+    async def echo_first():
+        await _upsert(adapter, sock, 1, audio("early-echo", 99998, len(data)))
+
+    client.on_send_attachment = echo_first
+    assert (await adapter.send_voice(NOTES.id, str(clip))).success
+    await _upsert(adapter, sock, 2, audio("late-echo", 99999, len(data)))
+    adapter.handle_message.assert_not_awaited()
+
+    # An owner recording with the same name but a different size still wakes the agent.
+    await _upsert(adapter, sock, 3, audio("owner-clip", 100000, len(data) + 1))
+    adapter.handle_message.assert_awaited_once()
+    await adapter.disconnect()
