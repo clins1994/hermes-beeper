@@ -7,7 +7,10 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import stat
+import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -813,4 +816,98 @@ async def test_captionless_audio_echo_is_ignored_before_and_after_send_returns(m
     # An owner recording with the same name but a different size still wakes the agent.
     await _upsert(adapter, sock, 3, audio("owner-clip", 100000, len(data) + 1))
     adapter.handle_message.assert_awaited_once()
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("network", "account"), [("LINE", ""), ("bridgev2", "sh-line")])
+async def test_line_mp3_upload_and_early_echo(monkeypatch, tmp_path, network, account):
+    client = FakeClient([replace(NOTES, network=network, account_id=account)])
+    adapter, _, sock = await _connected(monkeypatch, client=client, chats=ALWAYS)
+    clip = tmp_path / "sample.MP3"
+    clip.write_bytes(b"input")
+    monkeypatch.setattr("beeper_platform.adapter._line_audio", lambda data, limit: b"converted")
+
+    async def echo_first():
+        attachment = {"type": "audio", "fileName": "sample.m4a", "fileSize": len(b"converted")}
+        await _upsert(adapter, sock, 1, _msg("echo", text="", sort_key=99998, type="AUDIO", attachments=[attachment]))
+
+    client.on_send_attachment = echo_first
+    assert (await adapter.send_voice(NOTES.id, str(clip), caption="Preview", reply_to="100")).success
+    assert client.uploads == [(b"converted", "sample.m4a", "audio/mp4")]
+    assert client.sent == [(NOTES.id, "🤖 Preview [upload-1]", "100")]
+    adapter.handle_message.assert_not_awaited()
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_line_conversion_failures_do_not_upload(monkeypatch, tmp_path, caplog):
+    client = FakeClient([replace(NOTES, network="LINE")])
+    adapter, _, _ = await _connected(monkeypatch, client=client, chats=ALWAYS, max_image_mb=1)
+    clip = tmp_path / "clip.mp3"
+    clip.write_bytes(b"input")
+
+    def missing(data, limit):
+        raise FileNotFoundError("ffmpeg")
+
+    monkeypatch.setattr("beeper_platform.adapter._line_audio", missing)
+    assert "ffmpeg" in (await adapter.send_voice(NOTES.id, str(clip))).error
+    assert "FileNotFoundError" in caplog.text
+    monkeypatch.setattr("beeper_platform.adapter._line_audio", lambda data, limit: bytes(limit + 1))
+    assert "max_image_mb" in (await adapter.send_voice(NOTES.id, str(clip))).error
+    assert not client.uploads and not client.sent
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("account", "suffix"), [("sh-signal", "mp3"), ("sh-line", "m4a")])
+async def test_other_bridges_and_existing_m4a_pass_through(monkeypatch, tmp_path, account, suffix):
+    client = FakeClient([replace(NOTES, network="bridgev2", account_id=account, title="LINE")])
+    adapter, _, _ = await _connected(monkeypatch, client=client, chats=ALWAYS)
+    clip = tmp_path / f"clip.{suffix}"
+    clip.write_bytes(b"original")
+    assert (await adapter.send_voice(NOTES.id, str(clip))).success
+    assert client.uploads[0][:2] == (b"original", clip.name)
+    await adapter.disconnect()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="requires ffmpeg and ffprobe")
+@pytest.mark.asyncio
+async def test_line_tts_upload_is_faststart_aac_lc(monkeypatch, tmp_path):
+    client = FakeClient([replace(NOTES, network="bridgev2", account_id="sh-line")])
+    adapter, _, _ = await _connected(monkeypatch, client=client, chats=ALWAYS)
+
+    mp3 = subprocess.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.25", "-f", "mp3", "pipe:1"])
+    clip = tmp_path / "reply.mp3"
+    clip.write_bytes(mp3)
+    assert (await adapter.play_tts(NOTES.id, str(clip))).success
+    await adapter.disconnect()
+    (audio, name, mime), = client.uploads
+    assert (name, mime) == ("reply.m4a", "audio/mp4")
+    assert audio.index(b"moov") < audio.index(b"mdat")
+    probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", "pipe:0"], input=audio)
+    stream, = json.loads(probe)["streams"]
+    assert (stream["codec_name"], stream["profile"]) == ("aac", "LC")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired, subprocess.CalledProcessError])
+async def test_line_ffmpeg_diagnostic_is_bounded_and_log_only(monkeypatch, tmp_path, caplog, failure):
+    client = FakeClient([replace(NOTES, network="LINE")])
+    adapter, _, _ = await _connected(monkeypatch, client=client, chats=ALWAYS)
+    clip = tmp_path / "clip.mp3"
+    clip.write_bytes(b"input")
+
+    def fail(command, *, stderr, **kwargs):
+        stderr.write(b"decoder\nerror " + command[-1].encode() + b"x" * 512 + b"end-marker")
+        if failure is subprocess.TimeoutExpired:
+            raise failure(command, 30)
+        raise failure(1, command)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    result = await adapter.send_voice(NOTES.id, str(clip))
+    assert not result.success and "decoder" not in result.error
+    assert failure.__name__ in caplog.text and "decoder error audio.m4a" in caplog.text
+    assert "end-marker" not in caplog.text
+    assert not client.uploads and not client.sent
     await adapter.disconnect()

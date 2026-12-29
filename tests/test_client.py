@@ -127,3 +127,11 @@ def test_custom_emoji_images_pass_through_unescaped() -> None:
     assert sent == "![hamu](mxc://local.beeper.com/a_B-1) yo\\! \\*a\\* ![hamu_hi](mxc://local.beeper.com/k_v)"
     # Only images of an mxc with a plain name are kept; anything else is escaped as before.
     assert literal_text("![x](https://example.com/a.png)").startswith("\\!\\[x\\]\\(https")
+
+
+@pytest.mark.asyncio
+async def test_chat_keeps_account_id_for_self_hosted_bridges():
+    client, _ = _client(lambda _: httpx.Response(200, json={"id": "chat", "network": "bridgev2", "accountID": "sh-line"}))
+    info = await client.get_chat("chat")
+    assert (info.network, info.account_id) == ("bridgev2", "sh-line")
+    await client.aclose()

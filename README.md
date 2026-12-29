@@ -98,8 +98,9 @@ The agent can also send a photo, for example to show an edit and ask whether it 
 
 ## Outgoing audio
 
-When Hermes generates a spoken reply, the plugin sends the resulting file through `send_voice`. Choose the voice and text-to-speech service in Hermes. The plugin does no synthesis or conversion.
+When Hermes generates a spoken reply, the plugin sends the resulting file through `send_voice`. Choose the voice and text-to-speech service in Hermes.
 
+- For LINE, including self-hosted `sh-line`, install `ffmpeg` on the gateway host to send MP3 replies and previews. Native LINE may fail to play MP3, so the plugin converts it locally to AAC-LC in a temporary M4A file before upload. Both files must fit `max_image_mb`. If conversion fails, nothing is uploaded. Dry runs skip conversion. Other networks and formats pass through unchanged.
 - Supported files are MP3, OGG, Opus, WAV and M4A. The receiving network and app decide whether the clip looks like a voice note or a file attachment.
 - Audio follows the same chat allowlist, `max_image_mb` limit and reply marker rules as photos. Dry-run mode records the file name and caption without uploading anything.
 - Incoming voice notes still appear as placeholders.
