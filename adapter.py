@@ -423,13 +423,29 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         (``validate_media_delivery_path``). A caption starts with the reply marker. Without a caption the photo goes
         alone: LINE would show a marker-only caption as a separate message. Its echo is recognized by file name
         and size (``note_sent_file``), so the marker is not needed for that."""
+        return await self._send_attachment(chat_id, image_path, "photo", caption, reply_to)
+
+    async def send_voice(self, chat_id: str, audio_path: str, caption: str | None = None,
+                         reply_to: str | None = None, metadata: dict[str, Any] | None = None,
+                         **kwargs: Any) -> SendResult:
+        """Deliver audio as a Beeper attachment. Bridge clients control playback UI."""
+        return await self._send_attachment(chat_id, audio_path, "audio", caption, reply_to)
+
+    async def _send_attachment(self, chat_id: str, file_path: str, kind: str, caption: str | None,
+                               reply_to: str | None) -> SendResult:
         active = self._find_chat(chat_id)
         if active is None:
             return SendResult(success=False, error="Beeper: chat is not in gateway.platforms.beeper.chats; refusing to send")
-        path = Path(image_path)
-        mime_type = mimetypes.guess_type(path.name)[0] or ""
-        if not mime_type.startswith("image/"):
-            return SendResult(success=False, error=f"Beeper: {path.name} is not a photo")
+        path = Path(file_path)
+        if kind == "audio":
+            mime_type = {".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg",
+                         ".wav": "audio/wav", ".m4a": "audio/mp4"}.get(path.suffix.lower(), "")
+            if not mime_type:
+                return SendResult(success=False, error=f"Beeper: unsupported audio file {path.name}")
+        else:
+            mime_type = mimetypes.guess_type(path.name)[0] or ""
+            if not mime_type.startswith("image/"):
+                return SendResult(success=False, error=f"Beeper: {path.name} is not a photo")
         try:
             if path.stat().st_size > self.settings.max_image_bytes:
                 return SendResult(success=False, error=f"Beeper: {path.name} is over max_image_mb")
@@ -440,7 +456,7 @@ class BeeperAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         text = f"{self.settings.reply_marker}{caption_text}".rstrip() if caption_text else ""
         self.gate.breaker.record(active.info.id)
         if self.settings.dry_run:
-            return self._dry_run_send(active, f"{text} [photo: {path.name}]", reply_to)
+            return self._dry_run_send(active, f"{text} [{kind}: {path.name}]", reply_to)
         assert self._client is not None
         await self._pacer.acquire(active.info.id)
         # Before the send: its echo can arrive while the send request is still waiting for the network.
