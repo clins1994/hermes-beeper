@@ -788,3 +788,29 @@ async def test_voice_size_limit_and_dry_run(monkeypatch, tmp_path):
     assert "[audio: clip.mp3]" in record["text"]
     assert client.uploads == client.sent == []
     await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message_type", ["AUDIO", "VOICE"])
+async def test_captionless_audio_echo_is_ignored_before_and_after_send_returns(monkeypatch, tmp_path, message_type):
+    adapter, client, sock = await _connected(monkeypatch, chats=ALWAYS)
+    clip = tmp_path / "summary.mp3"
+    data = b"ID3audio"
+    clip.write_bytes(data)
+
+    def audio(message_id, sort_key, size):
+        attachment = {"type": "audio", "mimeType": "audio/mpeg", "fileName": clip.name, "fileSize": size}
+        return _msg(message_id, text="", sort_key=sort_key, type=message_type, attachments=[attachment])
+
+    async def echo_first():
+        await _upsert(adapter, sock, 1, audio("early-echo", 99998, len(data)))
+
+    client.on_send_attachment = echo_first
+    assert (await adapter.send_voice(NOTES.id, str(clip))).success
+    await _upsert(adapter, sock, 2, audio("late-echo", 99999, len(data)))
+    adapter.handle_message.assert_not_awaited()
+
+    # An owner recording with the same name but a different size still wakes the agent.
+    await _upsert(adapter, sock, 3, audio("owner-clip", 100000, len(data) + 1))
+    adapter.handle_message.assert_awaited_once()
+    await adapter.disconnect()
